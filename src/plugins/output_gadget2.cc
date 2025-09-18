@@ -85,11 +85,14 @@ protected:
 	unsigned nfiles_;
 
 	unsigned bndparticletype_;
+	unsigned coarse_high_type_;			// SungWhee
 	bool bmorethan2bnd_;
 	bool kpcunits_;
 	bool msolunits_;
 	double YHe_;
 	bool spread_coarse_acrosstypes_;
+	bool split_highest_coarse_;			// SungWhee
+	bool force_disable_merge_coarse_; 	// SungWhee
 
 	refinement_mask refmask;
 
@@ -709,7 +712,7 @@ protected:
 
 			wrote_gas += np_per_file[ifile][0];
 			wrote_dm += np_this_file - np_per_file[ifile][0];
-			wrote_coarse += np_per_file[ifile][5];
+			wrote_coarse += np_per_file[ifile][bndparticletype_];
 		}
 
 		delete[] tmp1;
@@ -777,16 +780,56 @@ protected:
 				else
 					bmorethan2bnd_ = false;
 
-				for (unsigned itype = 2; itype < 6; ++itype)
+				// Sungwhee : splitting highest coarse level\
+				// -->
+				if(!split_highest_coarse_)
 				{
-					if (itype == bndparticletype_)
-						continue;
-					np_per_type_[bndparticletype_] += np_per_type_[itype];
-					if (!bmorethan2bnd_)
-						header_.mass[bndparticletype_] += header_.mass[itype];
-					np_per_type_[itype] = 0;
-					header_.mass[itype] = 0.;
+					for (unsigned itype = 2; itype < 6; ++itype)
+					{
+						if (itype == bndparticletype_)
+							continue;
+						np_per_type_[bndparticletype_] += np_per_type_[itype];
+						if (!bmorethan2bnd_)
+							header_.mass[bndparticletype_] += header_.mass[itype];
+						np_per_type_[itype] = 0;
+						header_.mass[itype] = 0.0;
+					}
 				}
+				else
+				{
+					if(!bmorethan2bnd_)
+					{
+						music::elog.Print("gadget_split_highest_coarse requires levelmax - levelmin >= 2 (have %d - %d = %d)", (int)gh.levelmax(), (int)gh.levelmin(), (int)gh.levelmax() - (int)gh.levelmin());
+						throw std::runtime_error("Make levelmax - levelmin >= 2");
+					}
+					else
+					{
+						if(coarse_high_type_ == bndparticletype_)
+						{
+							music::elog.Print("gadget_highest_coarse_type must not equal gadget_coarsetype (%u vs %u)", coarse_high_type_, bndparticletype_);
+							throw std::runtime_error("Same type numbers at gadget_highest_coarse_type and gadget_coarsetype");
+						}
+
+						size_t temp_np = np_per_type_[2];
+						auto temp_mass = header_.mass[2];
+
+						np_per_type_[2] = 0;
+						header_.mass[2] = 0.0;
+
+						for (unsigned itype = 2; itype < 6; ++itype)
+						{
+							if (itype == bndparticletype_)
+								continue;
+							np_per_type_[bndparticletype_] += np_per_type_[itype];
+							np_per_type_[itype] = 0;
+							header_.mass[itype] = 0.0;
+						}
+						np_per_type_[coarse_high_type_] = temp_np;
+						header_.mass[coarse_high_type_] = temp_mass;
+					}
+				}
+				// <--
+				
 			}
 
 			if (do_baryons_)
@@ -940,7 +983,7 @@ public:
 		{
 			bndparticletype_ = cf.get_value_safe<unsigned>("output", "gadget_coarsetype", 5);
 
-			if (bndparticletype_ == 0 || // bndparticletype_ == 1 || bndparticletype_ == 4 ||
+			if (bndparticletype_ == 0 || bndparticletype_ == 1 || bndparticletype_ == 4 ||
 					bndparticletype_ > 5)
 			{
 				music::elog.Print("Coarse particles cannot be of Gadget particle type %d in output plugin.", bndparticletype_);
@@ -952,6 +995,23 @@ public:
 			if (cf.get_value_safe<unsigned>("output", "gadget_coarsetype", 5) != 5)
 				music::wlog.Print("Gadget: Option \'gadget_spreadcoarse\' forces \'gadget_coarsetype=5\'! Will override.");
 		}
+
+		// SungWhee : add extra code option "gadget_split_highest_coarse" and "gadget_highest_coarse_type"
+		// -->
+		split_highest_coarse_ 	= cf.get_value_safe<bool>("output", "gadget_split_highest_coarse", false);
+		coarse_high_type_ 		= cf.get_value_safe<unsigned>("output", "gadget_highest_coarse_type", 2);
+
+		if (split_highest_coarse_)
+		{
+			if (coarse_high_type_ < 2 || coarse_high_type_ ==4 || coarse_high_type_ > 5)
+			{
+				music::elog.Print("Illegal highest coarse type %u (allowed: 2,3,5).", coarse_high_type_);
+				throw std::runtime_error("Illegal highest coarse type");
+			}
+
+			force_disable_merge_coarse_ = true;
+		}
+		// <--
 
 		//... set time ......................................................
 		header_.redshift = cf.get_value<double>("setup", "zstart");
@@ -1021,6 +1081,12 @@ public:
 			int levelmaxcoarse = gh.levelmax() - 4;
 			if (!spread_coarse_acrosstypes_)
 				levelmaxcoarse = gh.levelmax() - 1;
+			
+			// SungWhee : exclude highest coarse level when gadget_split_highest_coarse_
+			// -->
+			if (split_highest_coarse_)
+				levelmaxcoarse = gh.levelmax() - 2;
+			// <--
 
 			for (int ilevel = levelmaxcoarse; ilevel >= (int)gh.levelmin(); --ilevel)
 			{
